@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>חדר דיירים · אזור דיירים</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&family=Rubik:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="moment-bg">
+
+  <div id="msg" role="status" hidden></div>
+  <main id="app" tabindex="-1"></main>
+
+  <button type="button" id="a11y-fab" aria-label="תפריט נגישות" title="נגישות">
+    <svg class="ic" viewBox="0 0 24 24" style="width:22px;height:22px">
+      <circle cx="12" cy="5" r="2"/>
+      <path d="M5 9h14M12 9v6l-3 5M12 15l3 5"/>
+    </svg>
+  </button>
+
+  <div id="sheet"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/resident.js"></script>
+  <script>
+    var token = null, S = null, tab = 'home', month = null;
+    var authMode = 'in', codeSent = false, authEmail = '';
+    try { token = sessionStorage.getItem('moment-resident-token'); } catch (e) {}
+
+    function setToken(t) {
+      token = t;
+      try { t ? sessionStorage.setItem('moment-resident-token', t) : sessionStorage.removeItem('moment-resident-token'); } catch (e) {}
+    }
+    function go(t) { tab = t; render(); window.scrollTo(0, 0); }
+    function active(b) { return ['requested', 'approved', 'inuse', 'returned'].indexOf(b.status) >= 0; }
+    function statusPill(b) { return pill(STATUS[b.status][0], STATUS[b.status][1]); }
+
+    function call(action, data, then) {
+      google.script.run
+        .withSuccessHandler(function (r) { if (then) then(r); })
+        .withFailureHandler(function (e) {
+          if (/AUTH/.test(e.message)) { setToken(null); S = null; render(); }
+          else say(e.message || e);
+        })
+        .api(action, token, data);
+    }
+
+    function load(note, welcome) {
+      if (!token) return render();
+      call('state', {}, function (r) {
+        S = r; render();
+        if (welcome) say(greetingWord() + ', ' + S.me.name + '! ברוכים הבאים לאזור האישי שלך');
+        else if (note) say(note);
+      });
+    }
+
+    function act(action, data, note) {
+      call(action, data, function () { close(); load(note); });
+    }
+
+    function hero(t, sub) {
+      var h = div('hero', [
+        div('grow', [
+          div('role-badge', 'אזור דיירים · מומנט בניין 3'),
+          el('h1', {}, t),
+          sub ? el('p', {}, sub) : null
+        ])
+      ]);
+      if (S) h.append(btn(ico('bell'), function () {
+        sheet('עדכונים והתראות', S.notices.length ? S.notices.map(function (n) {
+          return div('opt', div('grow', [div('', n.text), div('muted', n.when)]));
+        }) : [div('muted', 'אין עדיין עדכונים.')]);
+      }, 'bell'));
+      return h;
+    }
+
+    function authView() {
+      var tabs = div('seg', [['in', 'התחברות'], ['up', 'הרשמה לדייר חדש']].map(function (t) {
+        return btn(t[1], function () { authMode = t[0]; codeSent = false; render(); }, authMode === t[0] ? 'on' : '');
+      }));
+      var kids = [twoStepNotice(), tabs];
+
+      if (authMode === 'in') {
+        var mail = field('כתובת אימייל', 'email');
+        mail.input.value = authEmail;
+        if (!codeSent) {
+          kids.push(
+            mail.node,
+            ib('mail', 'שליחת קוד התחברות', function () {
+              authEmail = mail.input.value.trim();
+              call('sendCode', { email: authEmail }, function () { codeSent = true; render(); });
+            }),
+            div('muted', 'לניסיון מהיר: dayar@demo.co.il (קוד: 123456)')
+          );
+        } else {
+          var code = field('קוד חד-פעמי (6 ספרות)');
+          code.input.inputMode = 'numeric';
+          kids.push(
+            div('muted', 'הקוד נשלח לכתובת: ' + authEmail),
+            code.node,
+            btn('כניסה לאזור האישי', function () {
+              call('login', { email: authEmail, code: code.input.value }, function (r) {
+                setToken(r.token); codeSent = false; tab = 'home'; load(null, true);
+              });
+            }),
+            btn('החלפת כתובת מייל', function () { codeSent = false; render(); }, 'btn soft')
+          );
+        }
+      } else {
+        var name = field('שם מלא'), apt = field('מספר דירה', 'number'), phone = field('טלפון נייד (לווצאפ)', 'tel'), m2 = field('אימייל (לקבלת אישורים)', 'email');
+        var ok = tick('אישור שמירת פרטים וקבלת אישורים מהוועד במייל ובווצאפ');
+        kids.push(name.node, apt.node, phone.node, m2.node, ok, btn('שליחת בקשת הרשמה לזיהוי דייר', function () {
+          call('register', {
+            name: name.input.value, apt: apt.input.value, phone: phone.input.value, email: m2.input.value, consent: ok.on
+          }, function () {
+            authEmail = m2.input.value.trim(); authMode = 'in'; codeSent = false; render();
+            say('ההרשמה נשלחה! לאחר אישור המנהל יישלח אליך אישור למייל ולווצאפ.');
+          });
+        }));
+      }
+
+      return [
+        div('body', [
+          div('landing-hero', [
+            div('landing-meta', [
+              el('span', { className: 'landing-tag' }, 'מומנט בת ים'),
+              el('span', { className: 'landing-tag' }, 'השבטים 12 · בניין 3')
+            ]),
+            el('h1', { style: 'font-size:26px;margin:0' }, 'חדר הדיירים'),
+            el('p', { style: 'margin:0;color:#e2e8f0;font-size:14px' }, 'התחברות אישית לכל דייר לשריון החדר ופתיחת הדלת החכמה לאחר אישור הוועד.')
+          ]),
+          div('card', kids)
+        ])
+      ];
+    }
+
+    function openSlot(iso, slot) {
+      var list = S.bookings.filter(function (b) { return b.date === iso && b.slot === slot && active(b); });
+      if (list.some(function (b) { return b.status !== 'requested'; })) return 'taken';
+      return list.length ? 'tentative' : 'free';
+    }
+
+    function calendar() {
+      if (!month) month = new Date(date(S.today).getTime() + 7 * 864e5).toISOString().slice(0, 7);
+      var y = Number(month.slice(0, 4)), m = Number(month.slice(5)) - 1;
+      function move(n) { month = new Date(Date.UTC(y, m + n, 1)).toISOString().slice(0, 7); render(); }
+      var grid = div('cal', 'אבגדהוש'.split('').map(function (d) { return div('wd', d); }));
+      for (var i = 0; i < new Date(Date.UTC(y, m, 1)).getUTCDay(); i++) grid.append(el('span'));
+      var count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      for (var n = 1; n <= count; n++) (function (n) {
+        var iso = month + '-' + (n < 10 ? '0' : '') + n, live = iso > S.today && iso <= S.maxDate;
+        var bars = live ? div('bars', ['morning', 'evening'].map(function (s) { return el('i', { className: openSlot(iso, s) }); })) : null;
+        var own = S.bookings.some(function (b) { return b.mine && b.date === iso && active(b); });
+        var cell = btn([el('span', {}, String(n)), bars], function () { daySheet(iso); }, (live ? '' : 'off') + (own ? ' mine' : ''));
+        cell.disabled = !live; grid.append(cell);
+      })(n);
+      return div('card', [
+        div('row', [btn('›', function () { move(-1); }, 'arrow'), el('h2', { className: 'grow', style: 'text-align:center' }, MONTHS[m] + ' ' + y), btn('‹', function () { move(1); }, 'arrow')]),
+        grid,
+        div('legend', [el('span', {}, [el('i', { className: 'k free' }), 'פנוי']), el('span', {}, [el('i', { className: 'k tentative' }), 'ממתין']), el('span', {}, [el('i', { className: 'k taken' }), 'תפוס'])])
+      ]);
+    }
+
+    function render() {
+      var app = document.getElementById('app');
+      if (!token || !S) return app.replaceChildren.apply(app, authView());
+
+      // אם הדייר עדיין ממתין לאישור זיהוי ראשוני מהוועד
+      if (S.me.status !== 'approved') {
+        var outPending = btn('התנתקות', function () { call('logout', {}, function () { setToken(null); S = null; render(); }); }, 'btn soft small');
+        return app.replaceChildren(
+          hero('שלום ' + S.me.name, 'דירה ' + S.me.apt),
+          div('body', [
+            twoStepNotice(),
+            div('card empty', [
+              el('h3', {}, 'ממתין לאישור ראשוני לזיהוי הדייר'),
+              div('muted', 'ברגע שמנהל הוועד יאשר את חשבונך, תקבל/י אישור למייל (' + S.me.email + ') ולווצאפ ותוכל/י לשריין את החדר.'),
+              btn('בדיקה מחדש', function () { load('הנתונים רועננו'); }, 'btn'),
+              outPending
+            ])
+          ])
+        );
+      }
+
+      var out = tab === 'cal' ? residentCalendarView() : tab === 'mine' ? residentBookingsView() : tab === 'rules' ? residentRulesView() : residentHome();
+      var nav = el('nav', { className: 'tabs' }, residentTabs().map(function (t) {
+        var b = btn([], function () { go(t[0]); }, tab === t[0] ? 'on' : '');
+        b.append(ico(t[2]), t[1]); return b;
+      }));
+      var logoutBtn = btn('התנתקות מהחשבון', function () { call('logout', {}, function () { setToken(null); S = null; render(); }); }, 'btn soft small');
+      logoutBtn.style.cssText = 'display:block;margin:12px auto 0';
+      app.replaceChildren.apply(app, out.concat([logoutBtn, nav]));
+    }
+
+    // טעינה ראשונית (אם יש טוקן שמור, מתחבר אוטומטית; אחרת מציג מסך התחברות/הרשמה)
+    if (token) load(null, true);
+    else render();
+  </script>
+</body>
+</html>

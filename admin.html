@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>פאנל ניהול ועד · חדר דיירים</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&family=Rubik:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div id="msg" role="status" hidden></div>
+  <main id="app" tabindex="-1"></main>
+
+  <button type="button" id="a11y-fab" aria-label="תפריט נגישות" title="נגישות">
+    <svg class="ic" viewBox="0 0 24 24" style="width:22px;height:22px">
+      <circle cx="12" cy="5" r="2"/>
+      <path d="M5 9h14M12 9v6l-3 5M12 15l3 5"/>
+    </svg>
+  </button>
+
+  <div id="sheet"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/manager.js"></script>
+  <script>
+    // כניסה אוטומטית לדף המנהל (מצב ניסיון)
+    var token = null, S = null, tab = 'home', month = null, filter = null, resFilter = 'all';
+    function setToken(t) { token = t; }
+    function go(t) { tab = t; render(); window.scrollTo(0, 0); }
+    function active(b) { return ['requested', 'approved', 'inuse', 'returned'].indexOf(b.status) >= 0; }
+    function statusPill(b) { return pill(STATUS[b.status][0], STATUS[b.status][1]); }
+    function call(action, data, then) {
+      google.script.run.withSuccessHandler(function (r) { if (then) then(r); }).withFailureHandler(function (e) { say(e.message); }).api(action, token, data);
+    }
+    function load(note, welcome) {
+      call('state', {}, function (r) {
+        S = r; render();
+        if (welcome) say(greetingWord() + ', ' + S.me.name + '! ברוכים הבאים לפאנל ניהול הוועד');
+        else if (note) say(note);
+      });
+    }
+    function act(action, data, note) {
+  call(action, data, function (r) {
+    close();
+    load(note);
+    if (r && r.dispatch) {
+      var d = r.dispatch;
+      sheet('האישור נשמר! שליחה לדייר', [
+        div('explain-box', [
+          el('strong', {}, 'נשלח עדכון פנימי באפליקציה עבור ' + d.name),
+          div('muted', 'בחר/י איך לשלוח את הודעת האישור ישירות לדייר (בחיבור לשרת אמיתי שתי הפעולות יתבצעו אוטומטית ברקע):')
+        ]),
+        el('a', { className: 'btn btn-door-live', target: '_blank', rel: 'noopener', href: d.waUrl }, '💬 שליחת האישור בווצאפ'),
+        el('a', { className: 'btn', href: d.mailUrl }, '✉️ שליחת האישור במייל (' + d.email + ')'),
+        btn('סגירה', close, 'btn soft')
+      ]);
+    }
+  });
+}
+    function hero(t, sub) {
+      var h = div('hero manager-mode', [div('grow', [div('role-badge', 'פאנל ניהול ועד · בניין 3'), el('h1', {}, t), sub ? el('p', {}, sub) : null])]);
+      if (S) h.append(btn(ico('bell'), function () {
+        sheet('עדכונים והתראות', S.notices.length ? S.notices.map(function (n) { return div('opt', div('grow', [div('', n.text), div('muted', n.when)])); }) : [div('muted', 'אין עדיין עדכונים.')]);
+      }, 'bell'));
+      return h;
+    }
+    function openSlot(iso, slot) {
+      var list = S.bookings.filter(function (b) { return b.date === iso && b.slot === slot && active(b); });
+      if (list.some(function (b) { return b.status !== 'requested'; })) return 'taken';
+      return list.length ? 'tentative' : 'free';
+    }
+    function calendar() {
+      if (!month) month = new Date(date(S.today).getTime() + 7 * 864e5).toISOString().slice(0, 7);
+      var y = Number(month.slice(0, 4)), m = Number(month.slice(5)) - 1;
+      function move(n) { month = new Date(Date.UTC(y, m + n, 1)).toISOString().slice(0, 7); render(); }
+      var grid = div('cal', 'אבגדהוש'.split('').map(function (d) { return div('wd', d); }));
+      for (var i = 0; i < new Date(Date.UTC(y, m, 1)).getUTCDay(); i++) grid.append(el('span'));
+      var count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      for (var n = 1; n <= count; n++) (function (n) {
+        var iso = month + '-' + (n < 10 ? '0' : '') + n, live = iso > S.today && iso <= S.maxDate;
+        var bars = live ? div('bars', ['morning', 'evening'].map(function (s) { return el('i', { className: openSlot(iso, s) }); })) : null;
+        var cell = btn([el('span', {}, String(n)), bars], function () { managerDaySheet(iso); }, live ? '' : 'off');
+        cell.disabled = !live; grid.append(cell);
+      })(n);
+      return div('card', [
+        div('row', [btn('›', function () { move(-1); }, 'arrow'), el('h2', { className: 'grow', style: 'text-align:center' }, MONTHS[m] + ' ' + y), btn('‹', function () { move(1); }, 'arrow')]),
+        grid,
+        div('legend', [el('span', {}, [el('i', { className: 'k free' }), 'פנוי']), el('span', {}, [el('i', { className: 'k tentative' }), 'ממתין']), el('span', {}, [el('i', { className: 'k taken' }), 'תפוס'])])
+      ]);
+    }
+    function render() {
+      var app = document.getElementById('app');
+      if (!S) return;
+      var out = tab === 'res' ? managerResidentsView() : tab === 'cal' ? managerCalendarView() : tab === 'mine' ? managerBookingsView() : tab === 'rules' ? [hero('נהלי החדר', 'שני שלבי האישור'), div('body', twoStepNotice())] : managerHome();
+      var waiting = S.residents.filter(function (r) { return r.status === 'pending'; }).length;
+      var nav = el('nav', { className: 'tabs' }, managerTabs().map(function (t) {
+        var b = btn([], function () { filter = null; go(t[0]); }, tab === t[0] ? 'on' : '');
+        b.append(ico(t[2]), t[1]);
+        if (t[0] === 'res' && waiting) b.append(el('span', { className: 'badge' }, String(waiting)));
+        return b;
+      }));
+      app.replaceChildren.apply(app, out.concat([nav]));
+    }
+    var s = { id: uid(), email: 'manager@demo.co.il' };
+DB = loadDB();
+DB.Sessions.push(s);
+saveDB(DB);
+setToken(s.id);
+load(null, true);
+  </script>
+</body>
+</html>
